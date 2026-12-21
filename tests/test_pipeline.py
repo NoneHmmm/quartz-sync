@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from google.genai import types
 
 from articles import YOUTUBE, convert, fetch
 from sync import chunks, inventory, resolve_store, synchronize
@@ -43,18 +44,20 @@ def test_chunks_preserve_unicode_and_citations():
 @pytest.fixture
 def client():
     api = Mock()
-    files = api.vector_stores.files
+    files = api.file_search_stores.documents
     entries = {}
 
-    def index(file_id, *, attributes, **kwargs):
-        entry = SimpleNamespace(id=file_id, status="completed", attributes=attributes)
+    def index(*, file, config, **kwargs):
+        cfg = types.UploadToFileSearchStoreConfig(**config)
+        assert len(file.read().split()) <= cfg.chunking_config.white_space_config.max_tokens_per_chunk
+        file_id = str(api.file_search_stores.upload_to_file_search_store.call_count)
+        entry = types.Document(name=file_id, state="STATE_ACTIVE", custom_metadata=cfg.custom_metadata)
         entries[file_id] = entry
-        return entry
+        return SimpleNamespace(done=True, error=None, response=entry)
 
-    api.files.create.side_effect = [SimpleNamespace(id=str(i)) for i in range(10)]
-    files.create_and_poll.side_effect = index
+    api.file_search_stores.upload_to_file_search_store.side_effect = index
     files.list.side_effect = lambda **kw: list(entries.values())
-    files.delete.side_effect = lambda file_id, **kw: entries.pop(file_id)
+    files.delete.side_effect = lambda name, **kw: entries.pop(name)
     return api
 
 
@@ -65,7 +68,7 @@ def run(client, body):
 def test_delta_and_retiring_old_parts(client):
     assert run(client, "A" * 5000)["added"] == 1
     assert run(client, "A" * 5000)["skipped"] == 1
-    assert client.files.create.call_count == 2
+    assert client.file_search_stores.upload_to_file_search_store.call_count == 2
     result = run(client, "A" * 4999 + "B")
     assert result["updated"] == result["chunks_indexed"] == 1
     assert run(client, "short")["updated"] == 1
@@ -74,14 +77,17 @@ def test_delta_and_retiring_old_parts(client):
 
 def test_failed_update_keeps_old_version(client):
     run(client, "original")
-    client.vector_stores.files.create_and_poll.side_effect = RuntimeError("failed")
+    client.file_search_stores.upload_to_file_search_store.side_effect = RuntimeError("failed")
     assert run(client, "changed")["failed"] == 1
-    client.vector_stores.files.delete.assert_not_called()
-    client.files.delete.assert_called_once_with("1")
+    client.file_search_stores.documents.delete.assert_not_called()
     assert run(client, "original")["skipped"] == 1
 
 
 def test_reuse_existing_store(client):
-    client.vector_stores.list.return_value = [SimpleNamespace(name="quartz-sync", id="vs")]
+    client.file_search_stores.list.return_value = [SimpleNamespace(display_name="quartz-sync", name="vs")]
     assert resolve_store(client, None) == "vs"
-    client.vector_stores.create.assert_not_called()
+    client.file_search_stores.create.assert_not_called()
+
+
+def test_gemini_word_limit(client):
+    assert run(client, "a " * 1300)["chunks_indexed"] == 3

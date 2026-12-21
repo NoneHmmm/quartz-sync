@@ -1,14 +1,22 @@
 """Use a dedicated vector store as both search index and persistent sync state."""
 
 import hashlib
+import io
 import logging
+import re
+import time
 from collections import defaultdict
+from dataclasses import dataclass
+from itertools import islice
 
 STORE = "quartz-sync"
-STRATEGY = {
-    "type": "static",
-    "static": {"max_chunk_size_tokens": 4096, "chunk_overlap_tokens": 0},
-}
+
+
+@dataclass
+class Record:
+    id: str
+    attributes: dict
+    active: bool
 
 
 def chunks(document):
@@ -16,11 +24,16 @@ def chunks(document):
     title, source, body = document.split("\n\n", 2)
     header = f"{title}\n\n{source}\n\n".encode()
     budget = 3800 - len(header)
-    if budget < 256:
+    words = 512 - len(header.split())
+    if budget < 256 or words < 1:
         raise ValueError("Article header is too long")
     rest = body.encode()
     while rest:
         end = min(len(rest), budget)
+        # Gemini's white-space splitter permits at most 512 words per part.
+        boundary = next(islice(re.finditer(rb"\S+", rest[:end]), words, None), None)
+        if boundary:
+            end = boundary.start()
         if end < len(rest):
             for sep in (b"\n\n", b"\n", b" "):
                 pos = rest.rfind(sep, budget // 2, end)
@@ -36,36 +49,45 @@ def chunks(document):
 def resolve_store(client, store_id):
     if store_id:
         return store_id
-    matches = [s.id for s in client.vector_stores.list() if s.name == STORE]
+    stores = client.file_search_stores
+    matches = [s.name for s in stores.list() if s.display_name == STORE]
     if len(matches) > 1:
         raise ValueError("Multiple quartz-sync stores; set VECTOR_STORE_ID")
-    return matches[0] if matches else client.vector_stores.create(name=STORE).id
+    return matches[0] if matches else stores.create(config={"display_name": STORE}).name
 
 
 def inventory(client, store_id):
     records = defaultdict(list)
-    for file in client.vector_stores.files.list(vector_store_id=store_id):
-        attrs = file.attributes or {}
+    for file in client.file_search_stores.documents.list(parent=store_id):
+        attrs = {m.key: m.string_value for m in file.custom_metadata or []}
         if attrs.get("owner") == STORE:
-            records[attrs["article_id"]].append(file)
+            record = Record(file.name, attrs, file.state == "STATE_ACTIVE")
+            records[attrs["article_id"]].append(record)
     return records
 
 
 def upload(client, store_id, key, part, content, digest):
-    uploaded = client.files.create(
-        file=(f"{key}-{part}.md", content, "text/markdown"), purpose="assistants"
+    attrs = {"owner": STORE, "article_id": key, "digest": digest, "part": str(part)}
+    operation = client.file_search_stores.upload_to_file_search_store(
+        file_search_store_name=store_id,
+        file=io.BytesIO(content),
+        config={
+            "display_name": f"{key}-{part}.md",
+            "mime_type": "text/markdown",
+            "custom_metadata": [{"key": k, "string_value": v} for k, v in attrs.items()],
+            "chunking_config": {"white_space_config": {
+                "max_tokens_per_chunk": 512, "max_overlap_tokens": 0,
+            }},
+        },
     )
-    try:
-        indexed = client.vector_stores.files.create_and_poll(
-            uploaded.id, vector_store_id=store_id, chunking_strategy=STRATEGY,
-            attributes={"owner": STORE, "article_id": key, "digest": digest, "part": str(part)},
-        )
-        if indexed.status != "completed":
-            raise RuntimeError(f"Indexing {uploaded.id}: {indexed.status}")
-    except Exception:
-        # Only remove the new file created by this attempt.
-        client.files.delete(uploaded.id)
-        raise
+    deadline = time.monotonic() + 180
+    while not operation.done:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Indexing {key}-{part}")
+        time.sleep(2)
+        operation = client.operations.get(operation)
+    if operation.error or not operation.response:
+        raise RuntimeError(f"Gemini indexing failed for {key}-{part}: {operation.error}")
 
 
 def sync_article(client, store_id, key, document, previous, stats):
@@ -73,7 +95,7 @@ def sync_article(client, store_id, key, document, previous, stats):
     changed = False
     for part, content in enumerate(chunks(document)):
         digest = hashlib.sha256(content).hexdigest()
-        match = next((f for f in unused.values() if f.status == "completed"
+        match = next((f for f in unused.values() if f.active
                       and f.attributes["part"] == str(part)
                       and f.attributes["digest"] == digest), None)
         if match:
@@ -85,7 +107,7 @@ def sync_article(client, store_id, key, document, previous, stats):
         changed = True
     # All replacement parts are searchable before retiring old associations.
     for file_id in unused:
-        client.vector_stores.files.delete(file_id, vector_store_id=store_id)
+        client.file_search_stores.documents.delete(name=file_id, config={"force": True})
     if not previous:
         return "added"
     return "updated" if changed or unused else "skipped"

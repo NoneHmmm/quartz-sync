@@ -4,7 +4,7 @@ import logging
 import os
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from google import genai
 
 from articles import scrape
 from sync import chunks, inventory, resolve_store, synchronize
@@ -24,7 +24,7 @@ def main():
         return 0
     if not os.getenv("API_KEY"):
         parser.error("Set API_KEY in .env or use --dry-run")
-    with OpenAI(api_key=os.environ["API_KEY"], timeout=60) as client:
+    with genai.Client(api_key=os.environ["API_KEY"]) as client:
         store_id = resolve_store(client, os.getenv("VECTOR_STORE_ID"))
         logging.info("vector_store_id=%s", store_id)
         records = inventory(client, store_id)

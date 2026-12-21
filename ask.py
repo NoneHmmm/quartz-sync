@@ -1,10 +1,10 @@
-"""Optional API smoke test using the same instructions and store as Playground."""
+"""Optional Gemini File Search citation check."""
 
 import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from google import genai
 
 from sync import resolve_store
 
@@ -12,18 +12,19 @@ from sync import resolve_store
 def main():
     load_dotenv()
     question = "How do I add a YouTube video?"
-    with OpenAI(api_key=os.environ["API_KEY"]) as client:
+    with genai.Client(api_key=os.environ["API_KEY"]) as client:
         store = resolve_store(client, os.getenv("VECTOR_STORE_ID"))
-        response = client.responses.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-            instructions=Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8"),
-            input=question,
-            tools=[{"type": "file_search", "vector_store_ids": [store]}],
-            tool_choice="required",
-            store=False,
+        response = client.models.generate_content(
+            model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+            contents=question,
+            config={
+                "system_instruction": Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8"),
+                "tools": [{"file_search": {"file_search_store_names": [store]}}],
+            },
         )
-    print(question, response.output_text, sep="\n\n")
-    if "Article URL:" not in response.output_text or "360051014713" not in response.output_text:
+    answer = response.text or ""
+    print(question, answer, sep="\n\n")
+    if "Article URL:" not in answer or "360051014713" not in answer:
         raise SystemExit("Missing the expected YouTube article citation")
 
 
