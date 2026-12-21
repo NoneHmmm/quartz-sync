@@ -5,6 +5,7 @@ import pytest
 from google.genai import types
 
 from articles import YOUTUBE, convert, fetch
+from ask import verify
 from sync import chunks, inventory, resolve_store, synchronize
 
 
@@ -91,3 +92,14 @@ def test_reuse_existing_store(client):
 
 def test_gemini_word_limit(client):
     assert run(client, "a " * 1300)["chunks_indexed"] == 3
+
+
+def test_require_retrieved_source():
+    url = f"https://support.optisigns.com/hc/en-us/articles/{YOUTUBE}"
+    metadata = SimpleNamespace(grounding_chunks=[])
+    response = SimpleNamespace(text=f"See {url}", candidates=[SimpleNamespace(grounding_metadata=metadata)])
+    with pytest.raises(ValueError):
+        verify(response)
+    metadata.grounding_chunks.append(SimpleNamespace(
+        retrieved_context=SimpleNamespace(text=f"Article URL: {url}")))
+    assert verify(response).endswith(f"Article URL: {url}")

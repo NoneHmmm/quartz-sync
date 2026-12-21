@@ -30,4 +30,6 @@ docker run --rm --env-file .env quartz-sync
 
 [Actions logs](https://github.com/NoneHmmm/quartz-sync/actions/workflows/daily-sync.yml) · Set `API_KEY` and optional `VECTOR_STORE_ID` in Actions secrets. Scheduled at 00:17 UTC daily or run manually. Pushes run tests and a Docker dry run only.
 
-In Google AI Studio, use [these instructions](prompt.txt) verbatim and ask **How do I add a YouTube video?** Verify File Search is connected to the logged store and check the cited [guide](https://support.optisigns.com/hc/en-us/articles/360051014713).
+**How do I add a YouTube video?** [Screenshot of Gemini API output](docs/chatbot.png) · [System prompt](prompt.txt) · [Source guide](https://support.optisigns.com/hc/en-us/articles/360051014713)
+
+`python ask.py --export` checks the answer against File Search grounding metadata and renders it in `data/answer.html`. It adds the `Article URL:` label if omitted. The screenshot shows this local API export; verification in the AI Studio UI is pending.
