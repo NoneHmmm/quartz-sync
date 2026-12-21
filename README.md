@@ -1,0 +1,33 @@
+# Quartz Sync
+
+Daily English Help Center ingestion for a document-grounded support bot.
+
+### Run (Python 3.12)
+
+```sh
+python -m pip install -r requirements.txt pytest
+python -m pytest -q
+python main.py --dry-run
+```
+
+Copy `.env.sample` to `.env` and set `API_KEY` to an OpenAI project key.
+`python main.py` finds or creates the dedicated `quartz-sync` vector store;
+optionally pin its logged ID with `VECTOR_STORE_ID`. Run again to verify skips.
+Use `python ask.py` to check the sample citation via Responses API. Live operations may incur charges.
+
+```sh
+docker build -t quartz-sync .
+docker run --rm --env-file .env quartz-sync
+```
+
+### How it works
+
+- Fetch the latest 30 public English Zendesk articles, the YouTube guide and previously indexed articles. Save UTF-8 Markdown in `data/articles/`. Missing source articles are retained and logged.
+- Split on paragraph, line or word boundaries, falling back to UTF-8 boundaries. Each part repeats the title and `Article URL:` for independent retrieval. The 3,800-byte cap keeps each part below the 4,096-token server limit; no overlap. `chunks_indexed` counts completed one-part uploads, not a separate provider metric.
+- Compare SHA-256 by article ID and part number using persistent file attributes. Upload changed parts, then detach stale versions after successful indexing. Failures return a nonzero exit code.
+
+### Deployment and verification
+
+[Actions logs](https://github.com/NoneHmmm/quartz-sync/actions/workflows/daily-sync.yml) · Set `API_KEY` and optional `VECTOR_STORE_ID` in Actions secrets. Scheduled at 00:17 UTC daily or run manually. Pushes run tests and a Docker dry run only.
+
+In Playground, use [these instructions](prompt.txt) verbatim, enable File Search with the logged store, and ask **How do I add a YouTube video?** Check the answer against the [guide](https://support.optisigns.com/hc/en-us/articles/360051014713).
